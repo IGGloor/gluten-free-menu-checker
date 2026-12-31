@@ -1,0 +1,20 @@
+# Keep secrets, local tooling and test files out of the image (and the build context).
+.env
+.env.*
+!.env.example
+.git
+.github
+.venv
+.vscode
+.idea
+.neon
+node_modules
+tests
+docker
+infra
+**/__pycache__
+**/*.pyc
+.pytest_cache
+TEST_GUIDE.md
+compose.yaml
+Dockerfile
