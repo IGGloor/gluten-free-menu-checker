@@ -51,7 +51,9 @@ def configure(url: str | None, **engine_options: Any) -> None:
         options.setdefault("pool_size", 5)
     _engine = create_async_engine(async_url, connect_args=connect_args, **options)
     _sessions = async_sessionmaker(_engine, expire_on_commit=False)
-    logger.info("Database configured: %s", async_url.render_as_string(hide_password=True))
+    logger.info(
+        "Database configured: %s", async_url.render_as_string(hide_password=True), extra={"event": "db_configured"}
+    )
 
 
 async def dispose() -> None:

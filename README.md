@@ -23,6 +23,8 @@ If something fails (a bad link, a page that can't be read, a Gemini error), the 
 
 The real error is always logged: in the terminal running `uvicorn` locally, and under **Logs** in the Vercel dashboard. Check there first if the page shows an error.
 
+**Structured logging.** On Vercel, AWS Lambda and in Docker, every log line is one JSON object with named fields (`event`, `menu_url`, `status`, `duration_ms`…), so logs can be filtered and counted instead of searched as text. Each request gets a `request_id`, which is on all of its log lines and in the `X-Request-ID` response header, and one `"event": "request"` line with its status and duration. Locally the same lines print as readable text. `app/logging_config.py` sets this up.
+
 > Put your key in **`.env`**, not `.env.example`. The app only reads `.env`, and `.env.example` is committed to git.
 
 ## Project files
@@ -32,17 +34,20 @@ The real error is always logged: in the terminal running `uvicorn` locally, and 
 | `app/main.py` | FastAPI routes: form, `/analyze`, `/healthz` |
 | `app/menu_reader.py` | Fetches the menu page through Jina Reader |
 | `app/analyzer.py` | Gemini prompt, response schema and clean-up |
+| `app/logging_config.py` | JSON (or text) log formatting and the per-request id |
 | `app/rate_limit.py` | Per-IP rate limit and daily cap for `/analyze` |
 | `app/db.py` | Optional PostgreSQL connection (SQLAlchemy async engine, asyncpg driver) |
 | `app/models.py` | The `analyses` and `rate_limits` tables |
 | `app/store.py` | Saves analyses, looks up the 24-hour cache, and keeps the shared rate-limit counts |
 | `alembic/`, `alembic.ini` | Database migrations (`alembic upgrade head`) |
-| `compose.yaml` | Local PostgreSQL in Docker, with a dev and a test database |
+| `Dockerfile`, `.dockerignore` | The app's container image |
+| `compose.yaml` | Local PostgreSQL in Docker (with a dev and a test database), and the app container |
 | `app/templates/` | Jinja2 templates: `base.html`, `index.html` (form), `results.html` |
 | `app/static/style.css` | Monochrome "Classical" design, including print styles |
 | `app/static/loading.js` | Optional loading overlay while the menu is read. The form works without it. |
 | `tests/test_app.py` | Route tests with Jina and Gemini faked (no network or key needed) |
 | `tests/test_rate_limit.py` | Tests for the rate limit and daily cap |
+| `tests/test_logging.py` | Tests for the JSON logging and request logging |
 | `tests/test_database.py` | Saving, caching and shared rate-limit tests against a PostgreSQL test database |
 | `.github/workflows/tests.yml` | GitHub Actions: runs `pytest` on every push |
 | `vercel.json` | Vercel settings: keeps tests and other non-app files out of the deployed function |
@@ -86,7 +91,7 @@ New branches expire after 7 days (see `neon.ts`). Run the same two commands agai
 **Option B: Docker.** You need [Docker](https://docs.docker.com/get-docker/). This starts PostgreSQL with two databases, `forkcast` for the app and `forkcast_test` for the tests:
 
 ```bash
-docker compose up -d
+docker compose up -d postgres
 ```
 
 Add `DATABASE_URL=postgresql://forkcast:forkcast@localhost:5432/forkcast` to `.env`, then create the tables and start the app:
@@ -95,6 +100,16 @@ Add `DATABASE_URL=postgresql://forkcast:forkcast@localhost:5432/forkcast` to `.e
 alembic upgrade head
 uvicorn app.main:app --reload
 ```
+
+### Run everything in Docker
+
+With [Docker](https://docs.docker.com/get-docker/) installed and your `GEMINI_API_KEY` in `.env`:
+
+```bash
+docker compose up --build
+```
+
+This builds the app image, starts PostgreSQL, creates the tables and runs the app at <http://localhost:8000>, with JSON logs in the terminal. The app always uses the local database here, even if `.env` points at Neon. Stop it with `Ctrl+C`, or `docker compose down` (add `-v` to delete the local database too).
 
 After changing `app/models.py`, add a migration with `alembic revision --autogenerate -m "what changed"` and check the new file in `alembic/versions/`.
 
@@ -110,6 +125,8 @@ After changing `app/models.py`, add a migration with `alembic revision --autogen
 | `DAILY_ANALYSIS_CAP` | No | Menu checks allowed per day for the whole app. Default: `200`. `0` turns it off. |
 | `DATABASE_URL` | No | PostgreSQL connection string. Turns on saving and the 24-hour cache. For Neon, use the pooled string. |
 | `DATABASE_URL_UNPOOLED` | No | A direct (non-pooled) connection string. Alembic uses it for migrations when set, as Neon recommends. |
+| `LOG_FORMAT` | No | `json` or `text`. Default: `json` on Vercel, AWS Lambda and in the Docker image, `text` elsewhere. |
+| `LOG_LEVEL` | No | Default: `INFO`. `DEBUG` shows more. |
 | `TEST_DATABASE_URL` | No | The database the tests use. Default: the `forkcast_test` database from `compose.yaml`. Its name must contain `test`. |
 
 > **Never commit your keys or connection strings.** `.env` is in `.gitignore`. Only `.env.example` (which has no values) belongs in git. On Vercel, set them in the project's environment variables.
@@ -121,7 +138,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The database tests in `tests/test_database.py` need a test database: the `forkcast_test` database from `docker compose up -d`, or one set in `TEST_DATABASE_URL` (for example a `forkcast_test` database on the Neon `dev` branch: `neon databases create --branch dev --name forkcast_test`, then `neon connection-string dev --database-name forkcast_test --pooled`). Against Neon they take a few minutes. Without one they are skipped, and the other tests still run. They empty the `analyses` table, so they refuse any database whose name doesn't contain `test`.
+The database tests in `tests/test_database.py` need a test database: the `forkcast_test` database from `docker compose up -d postgres`, or one set in `TEST_DATABASE_URL` (for example a `forkcast_test` database on the Neon `dev` branch: `neon databases create --branch dev --name forkcast_test`, then `neon connection-string dev --database-name forkcast_test --pooled`). Against Neon they take a few minutes. Without one they are skipped, and the other tests still run. They empty the `analyses` table, so they refuse any database whose name doesn't contain `test`.
 
 GitHub Actions runs the same tests on every push and pull request, on Python 3.10 and 3.12, with a PostgreSQL service for the database tests (`.github/workflows/tests.yml`). On CI a missing database fails the run instead of skipping. The badge at the top of this README shows the result for the latest run.
 

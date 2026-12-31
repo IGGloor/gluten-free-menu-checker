@@ -2,6 +2,8 @@
 
 import logging
 import math
+import time
+import uuid
 from contextlib import asynccontextmanager
 import os
 from datetime import date
@@ -17,6 +19,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.pool import NullPool
 
 from . import db, store
+from .logging_config import request_id, setup_logging
 from .analyzer import AnalysisError, GeminiBusyError, MenuAnalysis, Verdict, analyze_menu
 from .menu_reader import JinaRateLimitError, MenuFetchError, fetch_menu_text
 from .rate_limit import DailyCap, SlidingWindowLimiter
@@ -25,10 +28,8 @@ from .rate_limit import DailyCap, SlidingWindowLimiter
 load_dotenv()
 
 BASE_DIR = Path(__file__).parent
-logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
+setup_logging()
 logger = logging.getLogger("forkcast")
-
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -43,6 +44,32 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Forkcast", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Gives each request an id (shown on all its log lines) and logs one line when it finishes."""
+    token = request_id.set(uuid.uuid4().hex[:12])
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Request-ID"] = request_id.get()
+        return response
+    finally:
+        if request.url.path != "/healthz":  # health checks would drown out the real traffic
+            logger.info(
+                "%s %s %d", request.method, request.url.path, status,
+                extra={
+                    "event": "request",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - start) * 1000),
+                },
+            )
+        request_id.reset(token)
 
 # Checkbox value -> how the requirement is described to Gemini
 PREFERENCES = {
@@ -100,7 +127,9 @@ async def ip_wait(ip: str) -> float | None:
         try:
             return await store.hit_rate_limit(f"ip:{ip}", ip_limiter.limit, "minute")
         except Exception:
-            logger.exception("Shared rate limit failed; using this instance's own count")
+            logger.exception(
+                "Shared rate limit failed; using this instance's own count", extra={"event": "rate_limit_db_failed"}
+            )
     return ip_limiter.hit(ip)
 
 
@@ -110,7 +139,9 @@ async def take_daily_slot() -> bool:
         try:
             return await store.hit_rate_limit("daily", daily_cap.limit, "day") is None
         except Exception:
-            logger.exception("Shared daily cap failed; using this instance's own count")
+            logger.exception(
+                "Shared daily cap failed; using this instance's own count", extra={"event": "daily_cap_db_failed"}
+            )
     return daily_cap.take()
 
 
@@ -160,7 +191,7 @@ async def analyze(
     ip = client_ip(request)
     wait = await ip_wait(ip)
     if wait is not None:
-        logger.warning("Rate limit reached for %s", ip)
+        logger.warning("Rate limit reached", extra={"event": "rate_limited", "ip": ip})
         response = render_form(
             request, **form, status_code=429,
             error="You're checking menus very quickly. Please wait a minute and try again.",
@@ -173,14 +204,14 @@ async def analyze(
         cached = await store.find_recent(key)
     except Exception:
         # The cache is a shortcut: if the database is down, rate the menu as usual.
-        logger.exception("Cache lookup failed for %s", menu_url)
+        logger.exception("Cache lookup failed", extra={"event": "cache_lookup_failed", "menu_url": menu_url})
         cached = None
     if cached is not None:
-        logger.info("Served %s from the cache", menu_url)
+        logger.info("Served from the cache", extra={"event": "cache_hit", "menu_url": menu_url})
         return render_results(request, cached, form)
 
     if not await take_daily_slot():
-        logger.warning("Daily cap of %d menu checks reached", daily_cap.limit)
+        logger.warning("Daily cap reached", extra={"event": "daily_cap_reached", "daily_cap": daily_cap.limit})
         response = render_form(
             request, **form, status_code=429,
             error="Forkcast has reached its limit of menu checks for today. Please try again tomorrow.",
@@ -195,13 +226,15 @@ async def analyze(
     try:
         menu_text = await fetch_menu_text(menu_url)
     except JinaRateLimitError as error:
-        logger.warning("Menu fetch rate-limited for %s: %s", menu_url, error)
+        logger.warning(
+            "Menu fetch rate-limited", extra={"event": "menu_fetch_rate_limited", "menu_url": menu_url, "error": str(error)}
+        )
         return render_form(
             request, **form, status_code=503,
             error="Too many menus are being read right now. Please wait a minute and try again.",
         )
     except MenuFetchError as error:
-        logger.warning("Menu fetch failed for %s: %s", menu_url, error)
+        logger.warning("Menu fetch failed", extra={"event": "menu_fetch_failed", "menu_url": menu_url, "error": str(error)})
         return render_form(
             request, **form, status_code=502,
             error="We couldn't read that page. Check the link, or try the restaurant's menu page directly.",
@@ -210,30 +243,40 @@ async def analyze(
     try:
         analysis = await analyze_menu(menu_text, menu_url, requirements)
     except GeminiBusyError as error:
-        logger.warning("Gemini busy for %s: %s", menu_url, error)
+        logger.warning("Gemini busy", extra={"event": "gemini_busy", "menu_url": menu_url, "error": str(error)})
         return render_form(
             request, **form, status_code=503,
             error="The menu reader is very busy right now. Please wait a minute and try again.",
         )
     except AnalysisError as error:
-        logger.error("Menu analysis failed for %s: %s", menu_url, error)
+        logger.error("Menu analysis failed", extra={"event": "analysis_failed", "menu_url": menu_url, "error": str(error)})
         return render_form(
             request, **form, status_code=502,
             error="The menu reader is having trouble right now. Please try again in a minute.",
         )
 
-    logger.info("Read %d characters from %s, found %d dishes", len(menu_text), menu_url, len(analysis.dishes))
+    logger.info(
+        "Menu analysed",
+        extra={
+            "event": "menu_analysed",
+            "menu_url": menu_url,
+            "menu_chars": len(menu_text),
+            "dish_count": len(analysis.dishes),
+            "preferences": preferences,
+            "has_other": bool(other),
+        },
+    )
     if not analysis.dishes:
         # Usually means Jina returned a block page, a cookie banner or an empty shell instead of the menu.
-        logger.warning("No dishes for %s. Page text starts: %r", menu_url, menu_text[:500])
+        logger.warning("No dishes found", extra={"event": "no_dishes", "menu_url": menu_url, "page_start": menu_text[:500]})
 
     try:
         analysis_id = await store.save(key, menu_url, preferences, other, analysis)
         if analysis_id is not None:
-            logger.info("Saved analysis %d for %s", analysis_id, menu_url)
+            logger.info("Saved analysis", extra={"event": "analysis_saved", "analysis_id": analysis_id, "menu_url": menu_url})
     except Exception:
         # Saving is an extra: the diner still gets their results.
-        logger.exception("Couldn't save the analysis for %s", menu_url)
+        logger.exception("Couldn't save the analysis", extra={"event": "analysis_save_failed", "menu_url": menu_url})
 
     return render_results(request, analysis, form)
 

@@ -1,6 +1,32 @@
-# Local PostgreSQL for development and tests:  docker compose up -d
-# It creates two databases: "forkcast" (for running the app) and "forkcast_test" (for pytest).
+# Local development with Docker.
+#   docker compose up -d postgres     only PostgreSQL, for running uvicorn and pytest on your machine
+#   docker compose up --build         PostgreSQL and the app, at http://localhost:8000
+# PostgreSQL gets two databases: "forkcast" (for the app) and "forkcast_test" (for pytest).
 services:
+  app:
+    build: .
+    # GEMINI_API_KEY and JINA_API_KEY come from your .env file...
+    env_file:
+      - path: .env
+        required: false
+    # ...but the database is always the local one below, even if .env points at Neon.
+    # Inside Compose the database's hostname is its service name, "postgres", not localhost.
+    environment:
+      DATABASE_URL: postgresql://forkcast:forkcast@postgres:5432/forkcast
+      DATABASE_URL_UNPOOLED: postgresql://forkcast:forkcast@postgres:5432/forkcast
+    ports:
+      - "8000:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Create or update the tables, then start the app.
+    command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --no-access-log"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
   postgres:
     image: postgres:17-alpine
     environment:

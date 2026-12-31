@@ -1,6 +1,6 @@
 """Saving analyses and the 24-hour cache, against a real PostgreSQL test database.
 
-Start one with `docker compose up -d` (it creates "forkcast_test"), or point TEST_DATABASE_URL at
+Start one with `docker compose up -d postgres` (it creates "forkcast_test"), or point TEST_DATABASE_URL at
 another database whose name contains "test". The tests delete everything in the analyses table.
 
 Without a reachable test database these tests are skipped locally, and fail on CI.
@@ -75,7 +75,7 @@ def test_database():
         message = f"No test database at {make_url(TEST_DATABASE_URL).render_as_string()}: {error!r}"
         if os.getenv("CI"):
             pytest.fail(message)
-        pytest.skip(message + ". Start one with `docker compose up -d`.")
+        pytest.skip(message + ". Start one with `docker compose up -d postgres`.")
     alembic(("upgrade", "head"), ("downgrade", "base"), ("upgrade", "head"))
     return TEST_DATABASE_URL
 
