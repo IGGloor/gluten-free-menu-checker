@@ -1,5 +1,6 @@
 """Per-IP rate limit and daily cap on /analyze. Jina Reader and Gemini are faked."""
 
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -146,7 +147,7 @@ def test_stale_ips_are_forgotten(monkeypatch):
     assert list(limiter._hits) == ["203.0.113.99"]
 
 
-# --- Visitor IP on Vercel -----------------------------------------------------------------------
+# --- Visitor IP on Vercel and Lambda -----------------------------------------------------------------------
 
 
 def test_on_vercel_the_ip_comes_from_x_real_ip(analyses, clock, monkeypatch):
@@ -168,3 +169,31 @@ def test_off_vercel_ip_headers_are_ignored(analyses, clock, monkeypatch):
     client.post("/analyze", data=FORM, headers={"x-real-ip": "198.51.100.2"})
     # Faking the header doesn't get round the limit
     assert client.post("/analyze", data=FORM, headers={"x-real-ip": "198.51.100.3"}).status_code == 429
+
+
+def lambda_headers(ip):
+    return {"x-amzn-request-context": json.dumps({"http": {"sourceIp": ip}})}
+
+
+def test_on_lambda_the_ip_comes_from_the_request_context(analyses, clock, monkeypatch):
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "forkcast")
+    client = client_for("127.0.0.1")  # the Lambda Web Adapter, for every visitor
+    first = lambda_headers("203.0.113.1")
+    client.post("/analyze", data=FORM, headers=first)
+    client.post("/analyze", data=FORM, headers=first)
+    assert client.post("/analyze", data=FORM, headers={**first, "x-real-ip": "198.51.100.1"}).status_code == 429
+    assert client.post("/analyze", data=FORM, headers=lambda_headers("203.0.113.2")).status_code == 200
+
+
+@pytest.mark.parametrize("headers", [{}, {"x-amzn-request-context": "not json"}, {"x-amzn-request-context": "{}"}])
+def test_on_lambda_a_missing_request_context_does_not_break_the_page(analyses, clock, monkeypatch, headers):
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "forkcast")
+    assert client_for("127.0.0.1").post("/analyze", data=FORM, headers=headers).status_code == 200
+
+
+def test_off_lambda_the_request_context_header_is_ignored(analyses, clock, monkeypatch):
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    client = client_for("203.0.113.1")
+    client.post("/analyze", data=FORM, headers=lambda_headers("198.51.100.1"))
+    client.post("/analyze", data=FORM, headers=lambda_headers("198.51.100.2"))
+    assert client.post("/analyze", data=FORM, headers=lambda_headers("198.51.100.3")).status_code == 429

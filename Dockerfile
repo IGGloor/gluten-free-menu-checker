@@ -13,6 +13,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     LOG_FORMAT=json
 
+# Lets the same image run on AWS Lambda, by turning Lambda events into HTTP requests to PORT.
+# Lambda starts it by itself; everywhere else it's an unused file.
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+
 WORKDIR /app
 
 # Dependencies first: this layer is reused from the cache when only the app code changes.

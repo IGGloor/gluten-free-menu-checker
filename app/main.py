@@ -1,5 +1,6 @@
 """Forkcast: rates a restaurant menu against your allergies and dietary requirements."""
 
+import json
 import logging
 import math
 import time
@@ -34,9 +35,10 @@ logger = logging.getLogger("forkcast")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Optional: without DATABASE_URL, analyses aren't saved or cached.
-    # On Vercel an instance can be frozen or replaced between requests, so pooled connections could go
+    # On Vercel and AWS Lambda an instance can be frozen or replaced between requests, so pooled connections could go
     # stale: open a fresh connection per use instead (Neon's pooled endpoint makes that cheap).
-    db.configure(os.getenv("DATABASE_URL"), poolclass=NullPool if os.getenv("VERCEL") else None)
+    serverless = os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    db.configure(os.getenv("DATABASE_URL"), poolclass=NullPool if serverless else None)
     yield
     await db.dispose()
 
@@ -108,12 +110,18 @@ def client_ip(request: Request) -> str:
     """The visitor's IP address, for the per-IP rate limit.
 
     On Vercel, request.client isn't the visitor, so use x-real-ip: Vercel sets it to the visitor's IP
-    and overwrites any value sent by the visitor. Elsewhere the header could be faked, so it's ignored.
+    and overwrites any value sent by the visitor. On AWS Lambda, the Lambda Web Adapter passes on AWS's own
+    request details in x-amzn-request-context. Elsewhere these headers could be faked, so they're ignored.
     """
     if os.getenv("VERCEL"):
         forwarded = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0]
         if forwarded.strip():
             return forwarded.strip()
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        try:
+            return json.loads(request.headers["x-amzn-request-context"])["http"]["sourceIp"]
+        except (KeyError, TypeError, ValueError):
+            logger.warning("No visitor IP in the Lambda request context", extra={"event": "client_ip_missing"})
     return request.client.host if request.client else "unknown"
 
 

@@ -22,3 +22,10 @@ __pycache__/
 .pytest_cache/
 .neon
 node_modules/
+
+# Terraform: the state file contains the Gemini key
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan

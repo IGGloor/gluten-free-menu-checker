@@ -50,6 +50,7 @@ The real error is always logged: in the terminal running `uvicorn` locally, and 
 | `tests/test_logging.py` | Tests for the JSON logging and request logging |
 | `tests/test_database.py` | Saving, caching and shared rate-limit tests against a PostgreSQL test database |
 | `.github/workflows/tests.yml` | GitHub Actions: runs `pytest` on every push |
+| `infra/` | Terraform for AWS Lambda, and `deploy.ps1`, which builds, pushes and deploys the image |
 | `vercel.json` | Vercel settings: keeps tests and other non-app files out of the deployed function |
 | `neon.ts`, `package.json` | Neon CLI project settings (not part of the web app) |
 | `.env.example` | Template for your local `.env` |
@@ -183,6 +184,25 @@ Try it on the `dev` branch first: with `.env` pointing at `dev`, plain `alembic 
 | --- | --- |
 | `production` | The live site |
 | `dev` | Local development and Vercel previews. Its `forkcast_test` database is for the tests. Expires 7 days after it's created. |
+
+## Deploy to AWS Lambda
+
+`infra/` runs the same Docker image on AWS Lambda with a public HTTPS address, all defined in Terraform. Vercel is still the main site. You need Docker running, [Terraform](https://developer.hashicorp.com/terraform/install), the [AWS CLI](https://aws.amazon.com/cli/) and your `GEMINI_API_KEY` in `.env`. In PowerShell:
+
+```powershell
+aws login
+.\infra\deploy.ps1
+```
+
+It shows what will change and asks before doing it, then prints the address. Without a `database_url`, the AWS copy doesn't save results, and allows 20 menu checks a day per running copy. Terraform's state file (`infra/terraform.tfstate`) contains the Gemini key, so it's in `.gitignore`.
+
+**Logs** go to CloudWatch and are kept for 14 days. In **CloudWatch → Logs Insights**, choose `/aws/lambda/forkcast` and run, for example:
+
+```
+fields @timestamp, method, path, status, duration_ms, request_id
+| filter event = "request"
+| sort @timestamp desc
+```
 
 ## Design notes
 

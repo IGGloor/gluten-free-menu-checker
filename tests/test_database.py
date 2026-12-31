@@ -281,11 +281,12 @@ def test_app_connects_on_startup_only_when_database_url_is_set(monkeypatch):
         assert not db.enabled()
 
 
-def test_on_vercel_connections_are_not_pooled(monkeypatch):
+@pytest.mark.parametrize("variable", ["VERCEL", "AWS_LAMBDA_FUNCTION_NAME"])
+def test_on_serverless_connections_are_not_pooled(monkeypatch, variable):
     monkeypatch.setenv("DATABASE_URL", "postgresql://forkcast:forkcast@localhost:5432/forkcast")
     with TestClient(main.app):
         assert not isinstance(db._engine.pool, NullPool)  # a normal server keeps a pool
-    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv(variable, "1")
     with TestClient(main.app):
         assert isinstance(db._engine.pool, NullPool)
 
