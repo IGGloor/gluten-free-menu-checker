@@ -83,7 +83,7 @@ resource "aws_lambda_function" "app" {
   image_uri     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
   architectures = ["x86_64"]
   memory_size   = 512
-  timeout       = 120 # reading a menu waits on Jina and Gemini
+  timeout       = 300 # reading a menu waits on Jina and Gemini: a 53-dish menu took 99 seconds
 
   environment {
     variables = merge(
